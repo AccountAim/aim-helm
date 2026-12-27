@@ -76,4 +76,12 @@ RSpec.describe AimHelm::Tool do
     expect(result.content).to eq("Report is missing")
     expect(result.metadata).to eq("report_id" => "report-1")
   end
+
+  it "lets only a successful result be final" do
+    result = described_class::Result
+
+    expect(result.success(content: "Shown", final: true)).to be_final
+    expect(result.success(content: "Shown")).not_to be_final
+    expect(result.new(content: "Missing", error: true, final: true)).not_to be_final
+  end
 end

@@ -44,6 +44,28 @@ module AimHelm
 
         Failure([message.stop_reason, message.text])
       end
+
+      # A final tool result completes the run on the assistant message that made the call, so
+      # the provider is not called again. A message queued meanwhile follows the results and
+      # keeps the run going: it still gets its answer. A stop request wins over the result.
+      def completed_by_tool
+        return unless @messages.last&.tool?
+
+        message = @messages.reverse_each.find { it.role == :assistant }
+        return unless final_result?(message)
+        return Failure([:cancelled, nil]) if stop_requested?
+
+        Success(message)
+      end
+
+      def final_result?(message)
+        call_ids = message.tool_calls.map { it.fetch("id") }
+
+        transcript.any? do
+          it.kind == "tool_result" && it.payload["final"] &&
+            call_ids.include?(it.payload["call_id"])
+        end
+      end
     end
   end
 end

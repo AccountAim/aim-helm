@@ -760,6 +760,228 @@ RSpec.describe AimHelm::Runner do
     )
   end
 
+  describe "a final tool result" do
+    let(:executions) { [] }
+    let(:ask) do
+      AimHelm::Tool.define("ask", "Shows the person a choice") do
+        executions << "ask"
+        AimHelm::Tool::Result.success(content: "The choice is shown.", final: true)
+      end
+    end
+    let(:lookup) do
+      AimHelm::Tool.define("lookup", "Looks up a report") do
+        executions << "lookup"
+        "ready"
+      end
+    end
+
+    it "completes the run without calling the provider again" do
+      events = []
+      requests = []
+      responses = [tool_message(call("ask")), message]
+      allow(provider).to receive(:stream) do |messages:, **|
+        requests << messages.map(&:role)
+        responses.shift
+      end
+
+      outcome = described_class.call(
+        prompt: "Which report?",
+        options: options.new(tools: [ask]),
+        session:,
+        emit: events.method(:<<),
+      )
+
+      expect(outcome).to be_success
+      expect(outcome.value!.message.tool_calls.map { |item| item["name"] }).to eq(["ask"])
+      expect(requests).to eq([[:user]])
+      expect(session.entries.map(&:kind)).to eq(
+        %w[user assistant tool_call tool_started tool_result terminal],
+      )
+      expect(session.entries[-2].payload).to include("final" => true, "error" => false)
+      expect(session.entries.last.payload).to eq("outcome" => "done")
+      expect(session.status).to eq(:completed)
+      expect(events.last.type).to eq(:"run.completed")
+
+      described_class.call(prompt: "The second one", options: options.new(tools: [ask]), session:)
+
+      expect(requests.last).to eq(%i[user assistant tool user])
+    end
+
+    it "runs every call of the batch before the run ends" do
+      allow(provider).to receive(:stream).and_return(tool_message(call("ask"), call("lookup")))
+
+      outcome = described_class.call(
+        prompt: "Which report?",
+        options: options.new(tools: [ask, lookup]),
+        session:,
+      )
+
+      expect(outcome).to be_success
+      expect(executions).to contain_exactly("ask", "lookup")
+      expect(provider).to have_received(:stream).once
+      expect(session.entries.count { |entry| entry.kind == "tool_result" }).to eq(2)
+    end
+
+    it "goes on to the provider after a failed result" do
+      refuse = AimHelm::Tool.define("ask", "Shows the person a choice") do
+        AimHelm::Tool::Result.new(content: "No such report", error: true, final: true)
+      end
+      responses = [tool_message(call("ask")), message]
+      allow(provider).to receive(:stream) { responses.shift }
+
+      outcome = described_class.call(
+        prompt: "Which report?",
+        options: options.new(tools: [refuse]),
+        session:,
+      )
+
+      expect(outcome.value!.text).to eq("Report ready")
+      expect(provider).to have_received(:stream).twice
+      expect(session.entries.find { |entry| entry.kind == "tool_result" }.payload)
+        .not_to have_key("final")
+    end
+
+    it "answers a message queued while the tool ran" do
+      queueing = AimHelm::Tool.define("ask", "Shows the person a choice") do |_arguments, context|
+        AimHelm::Control.new(session: context.session)
+                        .queue_message(content: "Skip the appendix", key: "message:1")
+        AimHelm::Tool::Result.success(content: "The choice is shown.", final: true)
+      end
+      requests = []
+      responses = [tool_message(call("ask")), message]
+      allow(provider).to receive(:stream) do |messages:, **|
+        requests << messages.dup
+        responses.shift
+      end
+
+      outcome = described_class.call(
+        prompt: "Which report?",
+        options: options.new(tools: [queueing]),
+        session:,
+      )
+
+      expect(outcome.value!.text).to eq("Report ready")
+      expect(requests.last.map(&:role)).to eq(%i[user assistant tool user])
+      expect(requests.last.last.text).to eq("Skip the appendix")
+      expect(session.pending_messages).to be_empty
+    end
+
+    it "gives way to a stop requested while the tool ran" do
+      stopping = AimHelm::Tool.define("ask", "Shows the person a choice") do |_arguments, context|
+        AimHelm::Control.new(session: context.session).stop
+        AimHelm::Tool::Result.success(content: "The choice is shown.", final: true)
+      end
+      allow(provider).to receive(:stream).and_return(tool_message(call("ask")))
+
+      outcome = described_class.call(
+        prompt: "Which report?",
+        options: options.new(tools: [stopping]),
+        session:,
+      )
+
+      expect(outcome.failure).to eq([:cancelled, nil])
+      expect(provider).to have_received(:stream).once
+      expect(session.entries.last.payload).to eq("outcome" => "stopped", "reason" => "cancelled")
+    end
+
+    it "applies once a gated batch is decided" do
+      gated = AimHelm::Tool.define("ask", "Shows the person a choice", needs_approval: true) do
+        executions << "ask"
+        AimHelm::Tool::Result.success(content: "The choice is shown.", final: true)
+      end
+      allow(provider).to receive(:stream).and_return(tool_message(call("ask")))
+      parked = described_class.call(
+        prompt: "Which report?",
+        options: options.new(tools: [gated]),
+        session:,
+      )
+
+      expect(parked.value!).to be_awaiting_approval
+      expect(executions).to be_empty
+
+      AimHelm::Control.new(session:).decide(call_id: "call-ask", verdict: :approve,
+                                            decided_by: "user-1")
+      completed = described_class.resume(
+        run_id: parked.value!.run_id,
+        options: options.new(tools: [gated]),
+        session:,
+      )
+
+      expect(completed.value!.status).to eq(:completed)
+      expect(executions).to eq(["ask"])
+      expect(provider).to have_received(:stream).once
+      expect(session.entries.last.payload).to eq("outcome" => "done")
+    end
+
+    it "gives way to a stop requested while an approved tool ran" do
+      stopping = AimHelm::Tool.define(
+        "ask",
+        "Shows the person a choice",
+        needs_approval: true,
+      ) do |_arguments, context|
+        AimHelm::Control.new(session: context.session).stop
+        AimHelm::Tool::Result.success(content: "The choice is shown.", final: true)
+      end
+      allow(provider).to receive(:stream).and_return(tool_message(call("ask")))
+      parked = described_class.call(
+        prompt: "Which report?",
+        options: options.new(tools: [stopping]),
+        session:,
+      )
+      AimHelm::Control.new(session:).decide(call_id: "call-ask", verdict: :approve,
+                                            decided_by: "user-1")
+
+      outcome = described_class.resume(
+        run_id: parked.value!.run_id,
+        options: options.new(tools: [stopping]),
+        session:,
+      )
+
+      expect(outcome.failure).to eq([:cancelled, nil])
+      expect(provider).to have_received(:stream).once
+      expect(session.entries.last.payload).to eq("outcome" => "stopped", "reason" => "cancelled")
+    end
+
+    it "completes a resumed run whose result is already recorded" do
+      run_id = SecureRandom.uuid_v7
+      turn_id = SecureRandom.uuid_v7
+      asked = tool_message(call("ask"))
+      allow(provider).to receive(:stream)
+      session.append(:user, { content: AimHelm::Message.user("Which report?").content }, run_id:)
+      session.append(
+        :assistant,
+        {
+          content: asked.content,
+          model: asked.model,
+          provider: asked.provider,
+          stop_reason: asked.stop_reason,
+        },
+        run_id:,
+        turn_id:,
+      )
+      session.append(:tool_call, call("ask"), key: "call:call-ask", run_id:, turn_id:)
+      session.append(:tool_started, { call_id: "call-ask" },
+                     key: "started:call-ask", run_id:, turn_id:)
+      session.append(
+        :tool_result,
+        { call_id: "call-ask", output: "The choice is shown.", error: false, final: true },
+        key: "result:call-ask",
+        run_id:,
+        turn_id:,
+      )
+
+      outcome = described_class.resume(run_id:, options: options.new(tools: [ask]), session:)
+
+      expect(outcome).to be_success
+      expect(executions).to be_empty
+      expect(provider).not_to have_received(:stream)
+      expect(session.entries.last).to have_attributes(
+        kind: "terminal",
+        payload: { "outcome" => "done" },
+      )
+    end
+  end
+
   def tool_message(*calls)
     AimHelm::Message.assistant(
       content: calls,

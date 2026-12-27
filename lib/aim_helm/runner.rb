@@ -92,7 +92,7 @@ module AimHelm
         end
 
         restore
-        completed = completed_assistant
+        completed = completed_assistant || completed_by_tool
         next completed if completed
 
         iteration_loop
@@ -195,8 +195,9 @@ module AimHelm
       refresh_entries
       return Success(outcome) if outcome.open?
 
+      fold_messages
       reload_messages
-      Success(:continue)
+      completed_by_tool || Success(:continue)
     end
 
     def append_user
