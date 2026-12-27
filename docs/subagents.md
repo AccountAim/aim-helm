@@ -34,7 +34,9 @@ The handle exposes both inspection and control:
 - `status` reports the child's current session state.
 - `transcript` returns its serialized append-only log for audit or display.
 - `report` returns `nil` until the child finishes, then provides its terminal status, text, and
-  error.
+  error. The text of a child that ended on a
+  [final tool result](tools-and-approvals.md#ending-the-run-from-a-tool) ends with that result's
+  content.
 - `run("Also check Q3 invoices.")` queues or runs a follow-up turn on the same child session.
 - `stop(reason: "No longer needed")` records a stop request for its active work.
 

@@ -49,6 +49,31 @@ RSpec.describe AimHelm::Tools::Executor do
     strict_executor.shutdown
   end
 
+  it "marks the result of a final tool result" do
+    ask = AimHelm::Tool.define("ask", description: "Shows a choice.") do |_arguments, _context|
+      AimHelm::Tool::Result.success(content: "The choice is shown.", final: true)
+    end
+    final_executor = described_class.new(
+      tools: [ask, snapshot],
+      session:,
+      run_id: "run-1",
+      turn_id: "turn-1",
+      emit: ->(event) { event },
+    )
+
+    results = final_executor.call(
+      [
+        { "id" => "call_1", "name" => "ask", "arguments" => {} },
+        { "id" => "call_2", "name" => "snapshot", "arguments" => {} },
+      ],
+    )
+
+    expect(results.first).to include(call_id: "call_1", error: false, final: true)
+    expect(results.last).not_to have_key(:final)
+  ensure
+    final_executor.shutdown
+  end
+
   it "keeps block-array tool output structured for replay" do
     results = executor.call(
       [{ "id" => "call_1", "name" => "snapshot", "arguments" => {} }],

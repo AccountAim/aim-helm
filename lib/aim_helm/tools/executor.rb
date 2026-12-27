@@ -111,6 +111,7 @@ module AimHelm
       def result(tool_call, output, error:)
         if output.is_a?(Tool::Result)
           error = output.failure?
+          final = true if output.final?
           metadata = output.metadata
           output = output.content
         end
@@ -119,6 +120,7 @@ module AimHelm
           call_id: tool_call.fetch("id"),
           output: serialize(output),
           error:,
+          final:,
           metadata:,
         }.compact
       end

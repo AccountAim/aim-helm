@@ -8,15 +8,23 @@ module AimHelm
     class Result < Dry::Struct
       attribute :content, Types::Any
       attribute :error, Types::Bool.default(false)
+      attribute :final, Types::Bool.default(false)
       attribute :metadata, Types::JsonObject.default(Types::EMPTY_HASH)
 
       class << self
-        def success(content:, metadata: Types::EMPTY_HASH) = new(content:, metadata:)
+        def success(content:, metadata: Types::EMPTY_HASH, final: false)
+          new(content:, metadata:, final:)
+        end
+
         def failure(content:, metadata: Types::EMPTY_HASH) = new(content:, metadata:, error: true)
       end
 
       def success? = !error
       def failure? = error
+
+      # A final result ends the run without another provider call. A failure is the model's to
+      # act on, so it is never final.
+      def final? = final && success?
     end
 
     # A handler returning this leaves its call open: the result lands later, from whatever the

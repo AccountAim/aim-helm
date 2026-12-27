@@ -48,6 +48,54 @@ RSpec.describe AimHelm::Subagents::Report do
     expect(described_class.from(entries: [entry(:assistant, assistant, id: 1)], record:)).to be_nil
   end
 
+  describe "a child that ended on a final tool result" do
+    let(:tool_call) do
+      { "type" => "tool_call", "id" => "call-ask", "name" => "ask", "arguments" => {} }
+    end
+    let(:result) do
+      { call_id: "call-ask", output: "The choice is shown.", error: false, final: true }
+    end
+
+    it "reports the result when the child wrote nothing" do
+      entries = [
+        entry(:assistant, assistant.merge(content: [tool_call], stop_reason: :tool_use), id: 1),
+        entry(:tool_result, result, id: 2),
+        entry(:terminal, { outcome: :done }, id: 3),
+      ]
+
+      report = described_class.from(entries:, record:)
+
+      expect(report.text).to eq("The choice is shown.")
+      expect(report.message).to end_with("finished completed:\nThe choice is shown.")
+    end
+
+    it "reports the result after what the child wrote" do
+      content = [{ "type" => "text", "text" => "Two reports match." }, tool_call]
+      entries = [
+        entry(:assistant, assistant.merge(content:, stop_reason: :tool_use), id: 1),
+        entry(:tool_result, result, id: 2),
+        entry(:terminal, { outcome: :done }, id: 3),
+      ]
+
+      report = described_class.from(entries:, record:)
+
+      expect(report.text).to eq("Two reports match.\n\nThe choice is shown.")
+    end
+
+    it "leaves out a result that is not final" do
+      entries = [
+        entry(:assistant, assistant.merge(content: [tool_call], stop_reason: :tool_use), id: 1),
+        entry(:tool_result, result.except(:final), id: 2),
+        entry(:terminal, { outcome: :failed, error: "boom" }, id: 3),
+      ]
+
+      report = described_class.from(entries:, record:)
+
+      expect(report.text).to be_nil
+      expect(report.message).to end_with("finished failed:\nboom")
+    end
+  end
+
   def entry(kind, payload, id:)
     AimHelm::Session::Record.new(
       id:,
